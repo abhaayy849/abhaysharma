@@ -1,14 +1,18 @@
 package com.transaction.report.export.serviceImpl;
 
+import java.io.OutputStream;
+import javax.sql.DataSource;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.sql.Connection;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
@@ -22,12 +26,15 @@ import com.transaction.report.export.util.AppUtil;
 
 import lombok.extern.slf4j.Slf4j;
 import tools.jackson.databind.ObjectMapper;
+import org.postgresql.PGConnection;
+import org.postgresql.copy.CopyManager;
 
 @Service
 @Slf4j
 public class ReportAsyncProcessor {
 	private static final int BATCH_SIZE = 500000;
-
+	@Autowired
+	private DataSource dataSource;
 	private final ReportRepository repository;
 	private final CopyRepository copyRepository;
 	@Value("${report.export.path}")
@@ -38,83 +45,6 @@ public class ReportAsyncProcessor {
 		this.copyRepository = copyRepository;
 	}
 
-//	@Async("reportExecutor")
-//	public void process(ReportJob job, Report report) {
-//		log.info("Started report processing | jobId={} | reportType={}", report.getRequestId(), job.getReportType());
-//
-//		try {
-//			long totalRecords = copyRepository.countRecords(job);
-//			if(totalRecords==0) {
-//				log.warn(
-//				        "Report processing stopped | jobId={} | reportType={} | reason=No records found for given filters",
-//				        report.getRequestId(),
-//				        job.getReportType()
-//				    );
-//				report.setStatus(ReportStatus.FAILED);
-//				report.setErrorMessage("No records found for this filter"
-//						);
-//				report.setCompletedAt(LocalDateTime.now());
-//				repository.save(report);
-//				return;
-//			}
-//			int totalBatches = (int) Math.ceil((double) totalRecords / BATCH_SIZE);
-//
-//			log.info("Total records found= {} | jobId={}  | batches={}",  totalRecords,report.getRequestId(),
-//					totalBatches);
-//			String reportTypeFolder = job.getReportType().toLowerCase() + "-report";
-//
-//			for (int batch = 0; batch < totalBatches; batch++) {
-//				int offset = batch * BATCH_SIZE;
-//
-//				String fileName = "%s_report_%s_part_%d_%s.csv".formatted(job.getReportType().toLowerCase(),
-//						LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss")), batch + 1,
-//						UUID.randomUUID().toString().substring(0, 8));
-//				
-//				Path baseCsvDir = Paths.get(exportPath);
-//				Path reportCsvDir = baseCsvDir.resolve(reportTypeFolder);
-//
-//				if (Files.notExists(reportCsvDir)) {
-//					Files.createDirectories(reportCsvDir);
-//					log.info("CSV directory created | jobId={} | path={}", report.getRequestId(), reportCsvDir);
-//				}
-//
-//				Path csvPath = reportCsvDir.resolve(fileName);
-//				log.info("Generating CSV | jobId={} | batch={} | offset={} | file={}", report.getRequestId(),
-//						batch + 1, offset, csvPath);
-//				Report csvReport = new Report();
-//				try {
-//					String copySql = buildCopySql(job, fileName, csvPath, offset);
-//					copyRepository.executeCopy(copySql);
-//					
-//					csvReport.setRequestId(report.getRequestId());
-//					csvReport.setReportType(report.getReportType());
-//					csvReport.setStatus(ReportStatus.SUCCESS);
-//					csvReport.setFilePath(csvPath.toString());
-//					
-//				} catch (Exception batchEx) {
-//					csvReport.setRequestId(report.getRequestId());
-//					csvReport.setReportType(report.getReportType());
-//					csvReport.setStatus(ReportStatus.FAILED);
-//					log.info("Failed to generate CSV for batch {} | jobId={}", batch + 1, report.getRequestId(),
-//							batchEx);
-//					throw batchEx;
-//				}
-//				finally {
-//					csvReport.setCompletedAt(LocalDateTime.now());
-//					repository.save(csvReport);
-//				}
-//			}
-//			log.info("Report completed successfully | jobId={}", report.getRequestId());
-//
-//		} catch (Exception ex) {
-//			log.error("Report generation failed | jobId={} | error={}", report.getRequestId(), ex.getMessage(), ex);
-//			report.setStatus(ReportStatus.FAILED);
-//			report.setErrorMessage(ex.getMessage() != null ? ex.getMessage() : "Report generation failed");
-//		} finally {
-//			report.setCompletedAt(LocalDateTime.now());
-//			repository.save(report);
-//		}
-//	}
 	@Async("reportExecutor")
 	public void process(ReportJob job, String jobId) {
 		ObjectMapper objectMapper = new ObjectMapper();
@@ -164,9 +94,13 @@ public class ReportAsyncProcessor {
 				report.setStatus(ReportStatus.INITIATED);
 				repository.save(report);
 
-				try {
-					String copySql = buildCopySql(job, fileName, csvPath, offset);
-					copyRepository.executeCopy(copySql);
+				try (Connection conn = dataSource.getConnection()) {
+
+					// String copySql = buildCopySql(job, fileName, csvPath, offset);
+					// copyRepository.executeCopy(copySql);
+
+					String sql = buildCopySql(job, offset);
+					exportCsvWithCopyManager(conn, sql, csvPath);
 					log.info("Batch completed | jobId={} | batch={} | file={}", jobId, batch + 1, csvPath);
 
 					report.setStatus(ReportStatus.SUCCESS);
@@ -210,33 +144,42 @@ public class ReportAsyncProcessor {
 		repository.save(report);
 	}
 
-	public String buildCopySql(ReportJob job, String fileName, Path csvPath, int offset) {
+	public String buildCopySql(ReportJob job, int offset) {
 		String tableName = AppUtil.getTableName(job.getReportType());
 
 		String merchantCondition = AppUtil.buildMerchantConditionWithId(job.getMerchantIds());
 		String dateCondition = AppUtil.buildMerchantConditionWithDate(job);
-
 		String columns = AppUtil.getColumnName(job.getReportType());
 
 		String column = "payin".equalsIgnoreCase(job.getReportType()) ? "txn_date" : "create_date_time";
+
 		String sidCondition = AppUtil.buildMerchantConditionWithSid(job);
 		String virtualAccountCondition = AppUtil.buildMerchantConditionWithVirtualAccount(job);
 
 		return """
-				        COPY (
-				         SELECT %s
-				        FROM %s
-				        %s
-				        %s
-				        %s
-				        %s
-				        ORDER BY %s
-				        LIMIT %d OFFSET %d
-				    )
-				    TO '%s'
-				    WITH CSV HEADER
+				COPY (
+				    SELECT %s
+				    FROM %s
+				    %s
+				    %s
+				    %s
+				    %s
+				    ORDER BY %s
+				    LIMIT %d OFFSET %d
+				)
+				TO STDOUT WITH CSV HEADER
 				""".formatted(columns, tableName, dateCondition, merchantCondition, sidCondition,
-				virtualAccountCondition, column, BATCH_SIZE, offset, csvPath.toString());
+				virtualAccountCondition, column, BATCH_SIZE, offset);
 	}
 
+	public void exportCsvWithCopyManager(Connection connection, String sql, Path csvPath) throws Exception {
+
+		PGConnection pgConnection = connection.unwrap(PGConnection.class);
+		CopyManager copyManager = pgConnection.getCopyAPI();
+
+		try (OutputStream out = Files.newOutputStream(csvPath)) {
+			long rows = copyManager.copyOut(sql, out);
+			log.info("Exported {} rows to {}", rows, csvPath);
+		}
+	}
 }
