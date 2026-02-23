@@ -1,18 +1,19 @@
 package com.transaction.report.export.serviceImpl;
 
 import java.io.OutputStream;
-import javax.sql.DataSource;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.sql.Connection;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.UUID;
 
-import org.springframework.beans.factory.annotation.Autowired;
+import javax.sql.DataSource;
+
+import org.postgresql.PGConnection;
+import org.postgresql.copy.CopyManager;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
@@ -20,29 +21,30 @@ import org.springframework.stereotype.Service;
 import com.transaction.report.export.dto.request.ReportJob;
 import com.transaction.report.export.entity.Report;
 import com.transaction.report.export.enumClasses.ReportStatus;
+import com.transaction.report.export.repo.write.ReportRepositoryWrite;
 import com.transaction.report.export.repository.CopyRepository;
-import com.transaction.report.export.repository.ReportRepository;
 import com.transaction.report.export.util.AppUtil;
+import com.zaxxer.hikari.HikariDataSource;
 
 import lombok.extern.slf4j.Slf4j;
 import tools.jackson.databind.ObjectMapper;
-import org.postgresql.PGConnection;
-import org.postgresql.copy.CopyManager;
 
 @Service
 @Slf4j
 public class ReportAsyncProcessor {
 	private static final int BATCH_SIZE = 500000;
-	@Autowired
-	private DataSource dataSource;
-	private final ReportRepository repository;
+	private final DataSource readDataSource;
+
+	private final ReportRepositoryWrite repository;
 	private final CopyRepository copyRepository;
 	@Value("${report.export.path}")
 	private String exportPath;
 
-	public ReportAsyncProcessor(ReportRepository repository, CopyRepository copyRepository) {
+	public ReportAsyncProcessor(@Qualifier("readDataSource") DataSource readDataSource,
+			ReportRepositoryWrite repository, CopyRepository copyRepository) {
 		this.repository = repository;
 		this.copyRepository = copyRepository;
+		this.readDataSource = readDataSource;
 	}
 
 	@Async("reportExecutor")
@@ -94,11 +96,7 @@ public class ReportAsyncProcessor {
 				report.setStatus(ReportStatus.INITIATED);
 				repository.save(report);
 
-				try (Connection conn = dataSource.getConnection()) {
-
-					// String copySql = buildCopySql(job, fileName, csvPath, offset);
-					// copyRepository.executeCopy(copySql);
-
+				try (Connection conn = readDataSource.getConnection()) {
 					String sql = buildCopySql(job, offset);
 					exportCsvWithCopyManager(conn, sql, csvPath);
 					log.info("Batch completed | jobId={} | batch={} | file={}", jobId, batch + 1, csvPath);

@@ -35,7 +35,7 @@ public class TransactionReportExportController {
 	@PostMapping("/initiate-download")
 	public ResponseEntity<ResponseModel<?>> initiate(@RequestBody @Valid ReportJob request,
 			@RequestHeader("Authentication") String jwtToken) {
-		log.info("Initiating report download. type={}", request.getReportType());
+		log.info("Report download request received | type={}", request.getReportType());
 		return reportExportService.initiateDownload(request, jwtToken);
 	}
 

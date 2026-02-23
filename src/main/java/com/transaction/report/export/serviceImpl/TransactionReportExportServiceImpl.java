@@ -2,7 +2,6 @@ package com.transaction.report.export.serviceImpl;
 
 import java.io.File;
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -10,8 +9,6 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.UUID;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipOutputStream;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.FileSystemResource;
@@ -37,25 +34,31 @@ import com.transaction.report.export.enumClasses.ReportStatus;
 import com.transaction.report.export.exception.BadRequestException;
 import com.transaction.report.export.exception.ProcessingException;
 import com.transaction.report.export.exception.ResourceNotFoundException;
-import com.transaction.report.export.repository.MerchantPayoutRegisterRepository;
-import com.transaction.report.export.repository.ReportRepository;
+import com.transaction.report.export.repo.read.MerchantPayoutRegisterRepository;
+import com.transaction.report.export.repo.read.ReportRepository;
+import com.transaction.report.export.repo.write.ReportRepositoryWrite;
 import com.transaction.report.export.service.AuthService;
 import com.transaction.report.export.service.TransactionReportExportService;
 
 import lombok.extern.slf4j.Slf4j;
+import net.lingala.zip4j.ZipFile;
+import net.lingala.zip4j.model.ZipParameters;
+import net.lingala.zip4j.model.enums.AesKeyStrength;
+import net.lingala.zip4j.model.enums.EncryptionMethod;
 import tools.jackson.databind.ObjectMapper;
 
 @Service
 @Slf4j
 public class TransactionReportExportServiceImpl implements TransactionReportExportService {
-	private final ReportRepository reportRepository;
+	private final ReportRepository readReportRepository;
 	private final MerchantPayoutRegisterRepository payoutRepository;
 	private final ReportAsyncProcessor asyncProcessor;
 	private final AuthService authService;
 
-	public TransactionReportExportServiceImpl(ReportRepository reportRepository, ReportAsyncProcessor asyncProcessor,
-			MerchantPayoutRegisterRepository payoutRepository, AuthService authService) {
-		this.reportRepository = reportRepository;
+	public TransactionReportExportServiceImpl(ReportRepository readReportRepository,
+			ReportAsyncProcessor asyncProcessor, MerchantPayoutRegisterRepository payoutRepository,
+			AuthService authService) {
+		this.readReportRepository = readReportRepository;
 		this.asyncProcessor = asyncProcessor;
 		this.payoutRepository = payoutRepository;
 		this.authService = authService;
@@ -63,13 +66,17 @@ public class TransactionReportExportServiceImpl implements TransactionReportExpo
 
 	@Value("${report.export.path}")
 	private String exportPath;
+	@Value("${report.zip-password}")
+	private String zipPassword;
 
 	@Override
 	public ResponseEntity<ResponseModel<?>> initiateDownload(ReportJob request, String jwtToken) {
+		log.info("Processing report download | type={}", request.getReportType());
+
 		authService.authorize(jwtToken);
-
+		log.info("Authentication successful.... ");
 		String jobId = UUID.randomUUID().toString();
-
+		log.info("Generated Job ID: {}", jobId);
 		boolean isDateProvided = request.getDate() != null && !request.getDate().isEmpty();
 		boolean isStartEndProvided = request.getStartDate() != null && request.getEndDate() != null
 				&& !request.getStartDate().isEmpty() && !request.getEndDate().isEmpty();
@@ -97,7 +104,7 @@ public class TransactionReportExportServiceImpl implements TransactionReportExpo
 		authService.authorize(jwtToken);
 		log.info("Fetching report status | jobId={}", jobId);
 
-		List<Report> reports = reportRepository.findByRequestId(jobId);
+		List<Report> reports = readReportRepository.findByRequestId(jobId);
 
 		if (reports == null || reports.isEmpty()) {
 			log.warn("Report not found | jobId={}", jobId);
@@ -133,17 +140,17 @@ public class TransactionReportExportServiceImpl implements TransactionReportExpo
 		authService.authorize(jwtToken);
 		log.info("Download request received | jobId={}", jobId);
 
-		List<Report> reports = reportRepository.findByRequestIdAndStatus(jobId, ReportStatus.SUCCESS);
+		List<Report> reports = readReportRepository.findByRequestIdAndStatus(jobId, ReportStatus.SUCCESS);
 
 		if (reports.isEmpty()) {
 			log.warn("No successful reports found | jobId={}", jobId);
 			throw new ResourceNotFoundException("No successful report files found for jobId: " + jobId);
 		}
-
+		log.info("Total {} csv files fetched for zip creation.", reports.size());
 		String reportType = reports.get(0).getReportType().toLowerCase();
 
 		try {
-			Path zipPath = createZip(jobId, reports, reportType);
+			Path zipPath = createZipWithPassword(jobId, reports, reportType);
 
 			File file = zipPath.toFile();
 
@@ -161,70 +168,11 @@ public class TransactionReportExportServiceImpl implements TransactionReportExpo
 		}
 	}
 
-	private Path createZip(String jobId, List<Report> reports, String reportType) throws IOException {
-
-		log.info("Starting ZIP creation | jobId={}", jobId);
-
-		Path baseDir = Paths.get(exportPath);
-
-		if (Files.notExists(baseDir)) {
-			Files.createDirectories(baseDir);
-			log.info("Created directory | path={}", baseDir);
-		}
-
-		String dateTime = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"));
-
-		String zipName = String.format("%s_%s_%s.zip", reportType + "-report", jobId, dateTime);
-
-		Path zipPath = baseDir.resolve(zipName);
-
-		try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(zipPath))) {
-
-			byte[] buffer = new byte[8 * 1024];
-			int fileCount = 0;
-
-			for (Report report : reports) {
-
-				Path filePath = Paths.get(report.getFilePath());
-
-				if (!Files.exists(filePath)) {
-					log.warn("Missing file | jobId={} | path={}", jobId, filePath);
-					continue;
-				}
-				fileCount++;
-
-				log.info("Adding file to ZIP | jobId={} | file={}", jobId, filePath.getFileName());
-
-				try (InputStream is = Files.newInputStream(filePath)) {
-
-					ZipEntry zipEntry = new ZipEntry(filePath.getFileName().toString());
-
-					zos.putNextEntry(zipEntry);
-
-					int len;
-					while ((len = is.read(buffer)) > 0) {
-						zos.write(buffer, 0, len);
-					}
-
-					zos.closeEntry();
-				}
-			}
-			if (fileCount == 0) {
-				Files.deleteIfExists(zipPath);
-				throw new ResourceNotFoundException("No csv files found for jobId=" + jobId);
-			}
-		}
-
-		log.info("ZIP creation completed | jobId={} | zipFile={}", jobId, zipPath);
-
-		return zipPath;
-	}
-
 	@Override
 	public ResponseEntity<ResponseModel<List<ReportResponse>>> getAllReports(int page, int size, String jwtToken) {
 		authService.authorize(jwtToken);
 		Pageable pageable = PageRequest.of(page, size, Sort.by("requestedAt").descending());
-		Page<Report> reportPage = reportRepository.findAll(pageable);
+		Page<Report> reportPage = readReportRepository.findAll(pageable);
 
 		List<ReportResponse> responseList = reportPage.stream().map(report -> {
 			ReportJobResponseDTO dto = convertJsonToDto(report.getRequestJson());
@@ -269,4 +217,46 @@ public class TransactionReportExportServiceImpl implements TransactionReportExpo
 		return ResponseEntity.ok(response);
 	}
 
+	private Path createZipWithPassword(String jobId, List<Report> reports, String reportType) throws IOException {
+
+		log.info("Starting PASSWORD ZIP creation | jobId={}", jobId);
+
+		Path baseDir = Paths.get(exportPath);
+		Files.createDirectories(baseDir);
+
+		String dateTime = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"));
+		String zipName = reportType + "-report_" + jobId + "_" + dateTime + ".zip";
+		Path zipPath = baseDir.resolve(zipName);
+
+		ZipFile zipFile = new ZipFile(zipPath.toFile(), zipPassword.toCharArray());
+
+		int fileCount = 0;
+
+		for (Report report : reports) {
+			Path filePath = Paths.get(report.getFilePath());
+
+			if (!Files.exists(filePath)) {
+				log.warn("Missing CSV file: {}", filePath);
+				continue;
+			}
+
+			fileCount++;
+
+			ZipParameters params = new ZipParameters();
+			params.setEncryptFiles(true);
+			params.setEncryptionMethod(EncryptionMethod.ZIP_STANDARD);
+			params.setAesKeyStrength(AesKeyStrength.KEY_STRENGTH_256);
+
+			zipFile.addFile(filePath.toFile(), params);
+		}
+		log.info("Is zip file password protected:{}", zipFile.isEncrypted());
+
+		if (fileCount == 0) {
+			Files.deleteIfExists(zipPath);
+			throw new ResourceNotFoundException("No csv files found for jobId=" + jobId);
+		}
+
+		log.info("ZIP created successfully with {} files", fileCount);
+		return zipPath;
+	}
 }

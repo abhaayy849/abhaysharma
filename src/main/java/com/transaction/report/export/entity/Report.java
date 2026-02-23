@@ -35,17 +35,19 @@ public class Report {
     @Column(name = "file_path")
     private String filePath; 
     
-    @Column(nullable = false)
+    @Column(nullable = false,name="report_type")
     private String reportType;
     
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 20)
     private ReportStatus status;
 
-    @Column(length = 2000)
+    @Column(length = 2000,name="error_message")
     private String errorMessage;
     
+    @Column(name="requested_at")
     private LocalDateTime requestedAt;
+    @Column(name = "completed_at")
     private LocalDateTime completedAt;
     
     @Column(columnDefinition = "TEXT",name="request_filter_payload")
