@@ -8,7 +8,6 @@ import org.springframework.stereotype.Repository;
 import com.transaction.report.export.dto.request.ReportJob;
 import com.transaction.report.export.util.AppUtil;
 
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 @Repository

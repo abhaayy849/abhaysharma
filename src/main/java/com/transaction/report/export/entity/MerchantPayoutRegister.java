@@ -106,9 +106,9 @@ public class MerchantPayoutRegister extends Auditable<String> implements Seriali
 
 	@Enumerated(EnumType.STRING)
 	@JdbcTypeCode(SqlTypes.NAMED_ENUM)
-	@Column(name = "txn_status", nullable = false)
+	@Column(name = "txn_status")
 	private TxnStatus txnStatus = TxnStatus.failure;
-
+	
 	@Column(name = "txn_id")
 	private String txnId;
 

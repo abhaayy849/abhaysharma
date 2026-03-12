@@ -18,16 +18,18 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.transaction.report.export.dto.request.ReportJob;
 import com.transaction.report.export.entity.Report;
 import com.transaction.report.export.enumClasses.ReportStatus;
 import com.transaction.report.export.repo.write.ReportRepositoryWrite;
 import com.transaction.report.export.repository.CopyRepository;
 import com.transaction.report.export.util.AppUtil;
-import com.zaxxer.hikari.HikariDataSource;
+
 
 import lombok.extern.slf4j.Slf4j;
-import tools.jackson.databind.ObjectMapper;
+
 
 @Service
 @Slf4j
@@ -46,11 +48,17 @@ public class ReportAsyncProcessor {
 		this.copyRepository = copyRepository;
 		this.readDataSource = readDataSource;
 	}
-
+	
 	@Async("reportExecutor")
 	public void process(ReportJob job, String jobId) {
-		ObjectMapper objectMapper = new ObjectMapper();
-		String json = objectMapper.writeValueAsString(job);
+		String json;
+		try {
+		    ObjectMapper objectMapper = new ObjectMapper();
+		    json = objectMapper.writeValueAsString(job);
+		} catch (JsonProcessingException e) {
+		    log.error("Failed to serialize job to JSON | jobId={}", jobId, e);
+		    json = "{}"; // fallback
+		}
 
 		log.info("Started report processing | jobId={} | reportType={}", jobId, job.getReportType());
 

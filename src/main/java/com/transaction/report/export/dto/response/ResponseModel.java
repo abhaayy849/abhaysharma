@@ -14,11 +14,11 @@ package com.transaction.report.export.dto.response;
 	    private String message;
 	    private String status;
 	    private int statusCode;
-	    private Object data;
+	    private T data;
 	    private Object duplicateData;
 	    private Long size;
 
-	    public ResponseModel(Object data, String message, String status, int statusCode) {
+	    public ResponseModel(T data, String message, String status, int statusCode) {
 	        super();
 	        this.message = message;
 	        this.status = status;
@@ -27,7 +27,7 @@ package com.transaction.report.export.dto.response;
 
 	    }
 
-	    public ResponseModel(String message, String status, int statusCode, Object data, Long size) {
+	    public ResponseModel(String message, String status, int statusCode, T data, Long size) {
 	        super();
 	        this.message = message;
 	        this.status = status;

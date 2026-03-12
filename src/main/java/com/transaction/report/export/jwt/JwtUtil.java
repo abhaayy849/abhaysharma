@@ -13,7 +13,7 @@ import io.jsonwebtoken.security.Keys;
 @Component
 public class JwtUtil {
 
-    @Value("${jwt.secret}")
+    @Value("${Merchant.jwt.secret}")
     private String secret;
 
     public String extractUsername(String token) {
@@ -31,7 +31,7 @@ public class JwtUtil {
     public String extractUserType(String token) {
         return extractClaim(token, claims -> claims.get("userType", String.class));
     }
-
+    
     private Claims extractAllClaims(String token) {
         Key key = Keys.hmacShaKeyFor(Base64.getDecoder().decode(secret));
         Jws<Claims> jws = Jwts.parserBuilder()
