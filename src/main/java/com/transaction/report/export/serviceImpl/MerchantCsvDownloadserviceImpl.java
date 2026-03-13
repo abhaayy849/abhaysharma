@@ -21,14 +21,23 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.transaction.report.export.dto.request.MerchantReportArchive;
 import com.transaction.report.export.dto.response.JobInitiateResponse;
+import com.transaction.report.export.dto.response.MerchantReportJobResponseDto;
+import com.transaction.report.export.dto.response.MerchantReportResponse;
+import com.transaction.report.export.dto.response.ReportJobResponseDTO;
+import com.transaction.report.export.dto.response.ReportResponse;
 import com.transaction.report.export.dto.response.ReportStatusResponse;
 import com.transaction.report.export.dto.response.ResponseModel;
 import com.transaction.report.export.entity.MerchantReportTable;
@@ -168,6 +177,81 @@ public class MerchantCsvDownloadserviceImpl implements MerchantCsvDownloadservic
 	        throw new ProcessingException("Error generating ZIP file");
 	    }
 	}
+	@Override
+	public ResponseEntity<ResponseModel<List<MerchantReportResponse>>> getAll(int page, int size, String jwtToken) {
+
+	    log.info("Fetching all reports for merchant");
+
+	    String loginMid = tokenGetAndDecrept.extractMidfromToken(jwtToken, secret);
+
+	    Pageable pageable = PageRequest.of(page, size, Sort.by("requestedAt").descending());
+
+	    Page<MerchantReportTable> reportPage = reportRepo.findByMerchantId(loginMid, pageable);
+
+	    List<MerchantReportResponse> responseList = reportPage.stream().map(report -> {
+
+	        MerchantReportJobResponseDto dto = convertJsonToDto(report.getRequestJson());
+
+	        return new MerchantReportResponse(
+	                report.getRequestId(),
+	                report.getReportType(),
+	                report.getStatus(),
+	                dto
+	        );
+     
+	    }).toList();
+
+	    ResponseModel<List<MerchantReportResponse>> response = new ResponseModel<>();
+	    response.setData(responseList);
+	    response.setMessage(responseList.isEmpty() ? "No reports found" : "Reports fetched successfully");
+	    response.setStatus("SUCCESS");
+	    response.setSize(reportPage.getTotalElements());
+	    response.setStatusCode(HttpStatus.OK.value());
+
+	    log.info("Reports fetched successfully | merchantId={} | totalReports={}", loginMid, reportPage.getTotalElements());
+	    return ResponseEntity.ok(response);
+
+	}
+	
+	private MerchantReportJobResponseDto convertJsonToDto(String json) {
+		try {
+			ObjectMapper mapper = new ObjectMapper();
+			return mapper.readValue(json, MerchantReportJobResponseDto.class);
+		} catch (Exception e) {
+			throw new RuntimeException("JSON parse failed", e);
+		}
+	}
+	
+	@Override
+	public ResponseEntity<ResponseModel<MerchantReportResponse>> getByJobId(String jobId, String jwtToken) {
+
+	    String loginMid = tokenGetAndDecrept.extractMidfromToken(jwtToken, secret);
+
+	    MerchantReportTable report =
+	            reportRepo.findByRequestIdAndMerchantId(jobId, loginMid);
+
+	    if (report == null) {
+	        throw new RuntimeException("Report not found for jobId: " + jobId);
+	    }
+
+	    MerchantReportJobResponseDto dto = convertJsonToDto(report.getRequestJson());
+
+	    MerchantReportResponse responseDto = new MerchantReportResponse(
+	            report.getRequestId(),
+	            report.getReportType(),
+	            report.getStatus(),
+	            dto
+	    );
+
+	    ResponseModel<MerchantReportResponse> response = new ResponseModel<>();
+	    response.setData(responseDto);
+	    response.setMessage("Report fetched successfully");
+	    response.setStatus("SUCCESS");
+	    response.setStatusCode(HttpStatus.OK.value());
+
+	    return ResponseEntity.ok(response);
+	}
+	
 	private Path createZip(String jobId, List<MerchantReportTable> reports, String reportType) throws IOException {
 
 		log.info("Starting ZIP creation | jobId={}", jobId);
@@ -220,7 +304,6 @@ public class MerchantCsvDownloadserviceImpl implements MerchantCsvDownloadservic
 				throw new ResourceNotFoundException("No csv files found for jobId=" + jobId);
 			}
 		}
-
 		log.info("ZIP creation completed | jobId={} | zipFile={}", jobId, zipPath);
 
 		return zipPath;
